@@ -2,10 +2,11 @@
 
 import asyncio
 from datetime import datetime, timezone
+from unittest.mock import PropertyMock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
-from ring_doorbell import Auth, Ring, RingError
+from ring_doorbell import Auth, Ring, RingError, RingStickUpCam
 from ring_doorbell.const import MSG_EXISTING_TYPE, USER_AGENT
 from ring_doorbell.util import parse_datetime
 
@@ -82,6 +83,63 @@ async def test_doorbell_attributes(ring):
     assert dev.wifi_name == "ring_mock_wifi"
     assert dev.wifi_signal_category == "good"
     assert dev.wifi_signal_strength == -58
+
+def test_wired_doorbell_plus_2_attributes(ring):
+    dev = ring.devices()["doorbots"][0]
+    dev._attrs["kind"] = "cocoa_doorbell_v4w"
+    dev._attrs["battery_life"] = None
+    dev._attrs["external_connection"] = True
+    dev._attrs["health"] = {"ac_power": 1}
+    dev._attrs["settings"]["preroll_enabled"] = True
+    dev._attrs["settings"]["power_mode"] = "wired"
+
+    assert dev.model == "Wired Doorbell Plus (2nd Gen)"
+    assert dev.battery_life is None
+    assert dev.has_capability("battery") is False
+    assert dev.has_capability("ding") is True
+    assert dev.has_capability("history") is True
+    assert dev.has_capability("knock") is False
+    assert dev.has_capability("motion_detection") is True
+    assert dev.has_capability("pre_roll") is True
+    assert dev.has_capability("video") is True
+    assert dev.has_capability("volume") is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_model", "battery", "light", "siren"),
+    [
+        # Newer Ring camera kinds (#525) added to their existing device-kind
+        # families so they classify correctly instead of falling through to the
+        # generic profile and logging "Unknown kind".
+        ("cocoa_floodlight_v2", "Floodlight Cam Plus", False, True, True),
+        ("cocoa_camera_v3", "Stick Up Cam (3rd Gen)", True, False, True),
+        ("stickup_cam_mini_v3", "Indoor Cam (2nd Gen)", False, False, True),
+    ],
+)
+
+
+def test_newer_stickup_cam_kinds_recognized(
+    kind, expected_model, battery, light, siren
+):
+    """Each newer kind must map to its family's model + capabilities.
+
+    model/has_capability read only ``self.kind`` for these families, so patching
+    that one property pins the classification without the network fixtures — in
+    particular that model() never returns the "Unknown Stickup Cam" fallback.
+    """
+    cam = RingStickUpCam.__new__(RingStickUpCam)
+    with patch.object(
+        RingStickUpCam, "kind", new_callable=PropertyMock, return_value=kind
+    ):
+        assert cam.kind == kind
+        assert cam.model == expected_model
+        assert cam.model != "Unknown Stickup Cam"
+        assert cam.has_capability("battery") is battery
+        assert cam.has_capability("light") is light
+        assert cam.has_capability("siren") is siren
+        # all of these are cameras → video/motion + history are always present
+        assert cam.has_capability("motion_detection") is True
+        assert cam.has_capability("history") is True
 
 
 def test_shared_doorbell_attributes(ring):
